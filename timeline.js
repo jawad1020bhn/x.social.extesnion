@@ -14,10 +14,33 @@
     ["data", "bookmark_timeline_v2", "timeline"],
     ["data", "bookmark_timeline", "timeline"],
     ["data", "bookmark_collection_timeline", "timeline"],
+    ["data", "history_timeline_v2", "timeline"],
+    ["data", "history_timeline", "timeline"],
+    ["data", "browse_history_timeline", "timeline"],
+    ["data", "content_history_timeline", "timeline"],
+    ["data", "viewer", "history_timeline", "timeline"],
+    ["data", "viewer", "history_timeline_v2", "timeline"],
+    ["data", "viewer_v2", "history_timeline", "timeline"],
+    ["data", "viewer", "timeline_response", "timeline"],
+    ["data", "viewer_v2", "timeline_response", "timeline"],
+    ["data", "timeline_by_id", "timeline"],
+    ["data", "timeline_response", "timeline"],
     ["data", "bookmark_timeline_v2"],
     ["data", "bookmark_timeline"],
     ["data", "bookmark_collection_timeline"],
+    ["data", "history_timeline_v2"],
+    ["data", "history_timeline"],
+    ["data", "browse_history_timeline"],
+    ["data", "content_history_timeline"],
+    ["data", "timeline_response"],
   ];
+
+  const IGNORED_ROOT_KEYS = new Set([
+    "home",
+    "explore",
+    "quoted_status_result",
+    "retweeted_status_result",
+  ]);
 
   function atPath(object, path) {
     let value = object;
@@ -26,6 +49,31 @@
       value = value[key];
     }
     return value && typeof value === "object" ? value : null;
+  }
+
+  function findHistorySubtree(node, path = ["data"], depth = 0) {
+    if (!node || typeof node !== "object" || Array.isArray(node) || depth > 5) return null;
+    for (const [key, value] of Object.entries(node)) {
+      if (IGNORED_ROOT_KEYS.has(key) || !value || typeof value !== "object") continue;
+      const nextPath = [...path, key];
+      if (/history/i.test(key)) {
+        const instructions = Array.isArray(value.instructions)
+          ? value.instructions
+          : Array.isArray(value.timeline?.instructions)
+            ? value.timeline.instructions
+            : null;
+        if (instructions) {
+          return {
+            path: Array.isArray(value.instructions) ? nextPath.join(".") : [...nextPath, "timeline"].join("."),
+            timeline: Array.isArray(value.instructions) ? value : value.timeline,
+            instructions,
+          };
+        }
+      }
+      const nested = findHistorySubtree(value, nextPath, depth + 1);
+      if (nested) return nested;
+    }
+    return null;
   }
 
   function findTimeline(json) {
@@ -39,7 +87,7 @@
           : null;
       if (instructions) return { path: path.join("."), timeline: candidate, instructions };
     }
-    return null;
+    return json?.data && typeof json.data === "object" ? findHistorySubtree(json.data) : null;
   }
 
   function asTweet(result) {

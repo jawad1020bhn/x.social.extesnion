@@ -8,7 +8,13 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   function extractPage(json) {
-    const envelope = json?.data?.bookmark_timeline_v2 || json?.data?.bookmark_timeline;
+    const envelope =
+      json?.data?.bookmark_timeline_v2 ||
+      json?.data?.bookmark_timeline ||
+      json?.data?.history_timeline_v2 ||
+      json?.data?.history_timeline ||
+      json?.data?.browse_history_timeline ||
+      json?.data?.timeline_response;
     const instructions = envelope?.timeline?.instructions || envelope?.instructions;
     if (!Array.isArray(instructions) || json?.errors?.length) return { recognized: false, posts: [], bottomCursor: "", empty: false };
     const posts = new Map();

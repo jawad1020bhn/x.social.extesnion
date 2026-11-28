@@ -47,7 +47,7 @@
     "end-of-feed": "Reached the bottom after repeated quiet checks. Verify the capture below.",
     "max-runtime": "Hit the two-hour safety limit. Start again to continue scanning from the top.",
     "max-batches": "Hit the safety pass limit. Start again to continue scanning from the top.",
-    "no-responses-seen": "No bookmark timeline responses were intercepted. Open x.com/i/bookmarks and reload the tab.",
+    "no-responses-seen": "No timeline responses were intercepted. Open x.com/i/history and reload the tab.",
     "schema-mismatch": "A bookmark timeline arrived, but no posts could be normalized — X may have changed its response shape.",
     "storage-error": "Could not save the next chunk. Free extension storage or reload, then resume; pending data was retained where possible.",
     "capture-error": "An unexpected error stopped the run. Already-saved chunks are safe; inspect the activity log and retry.",
@@ -100,7 +100,7 @@
   };
   const US_REASONS = {
     ...UF_REASONS,
-    "open-bookmarks": "Open x.com/i/bookmarks (not a bookmark folder), then start.",
+    "open-bookmarks": "Open x.com/i/history, then start.",
     "engine-busy": "Another capture, unfollow or unsave engine is active. Stop it first.",
     "running-elsewhere": "Another tab owns the active run. Pause or stop it from that tab.",
     "already-running": "The unsave engine is already active.",
@@ -681,7 +681,7 @@
     }
   }
 
-  const isBookmarksUrl = (url) => /^https:\/\/x\.com\/i\/bookmarks(?:[/?#]|$)/i.test(String(url || ""));
+  const isBookmarksUrl = (url) => /^https:\/\/(?:www\.)?x\.com\/i\/history(?:[/?#]|$)/i.test(String(url || ""));
   const isFollowingUrl = (url) => /^https:\/\/x\.com\/[^/]+\/following(?:[/?#]|$)/i.test(String(url || ""));
   const isXUrl = (url) => /^https?:\/\/(?:www\.)?x\.com\//i.test(String(url || ""));
   const isRedditUrl = (url) => /^https?:\/\/(?:old\.|www\.)?reddit\.com\//i.test(String(url || ""));
@@ -700,7 +700,7 @@
      --------------------------------------------------------------------------- */
 
   const SITES = {
-    x:      { tabs: ["capture", "unfollow", "unsave", "export"], view: "capture" },
+    x:      { tabs: ["capture", "captions", "unfollow", "unsave", "export"], view: "capture" },
     reddit: { tabs: ["reddit-capture", "reddit-unsave", "reddit-export"], view: "reddit-capture" },
   };
   const siteOf = (view) => Object.keys(SITES).find((site) => SITES[site].tabs.includes(view)) || "x";
@@ -770,19 +770,22 @@
       }
     } else if (tabContext) {
       if (activeView === "unsave") {
-        text = tabContext.onBookmarks ? "Unsave from your X bookmarks" : "Open x.com/i/bookmarks to unsave";
+        text = tabContext.onBookmarks ? "Unsave from x.com/i/history" : "Open x.com/i/history to unsave";
+        warn = !tabContext.onBookmarks;
+      } else if (activeView === "captions") {
+        text = tabContext.onBookmarks ? "Ready — history captions" : "Open x.com/i/history for captions";
         warn = !tabContext.onBookmarks;
       } else if (activeView === "unfollow") {
         if (tabContext.onFollowing) text = "Ready — Following list";
         else if (tabContext.onX) text = "Starts from this x.com page";
         else { text = "Open x.com to unfollow"; warn = true; }
       } else if (tabContext.onBookmarks) {
-        text = "Ready — bookmarks page";
+        text = "Ready — history page";
       } else if (tabContext.onX) {
-        text = "Open x.com/i/bookmarks to capture";
+        text = "Open x.com/i/history to capture";
         warn = true;
       } else {
-        text = "Open x.com to capture";
+        text = "Open x.com/i/history to capture";
         warn = true;
       }
     }
@@ -871,7 +874,7 @@
   async function send(type) {
     const tab = await activeTab();
     if (!tab || !isBookmarksUrl(tab.url)) {
-      snackbar.show("Open https://x.com/i/bookmarks in the active tab first.", { error: true });
+      snackbar.show("Open https://x.com/i/history in the active tab first.", { error: true });
       log("No x.com tab active.", "warn");
       return null;
     }
@@ -1301,10 +1304,11 @@
    * fast; the anchor path also supports older Chromium builds whose downloads
    * API rejects extension-created blobs.
    */
-  async function downloadFile(filename, content, mime = "application/json") {
+  async function downloadFile(filename, content, mime = "application/json", options = {}) {
+    const saveAs = options.saveAs !== undefined ? !!options.saveAs : true;
     const blobUrl = URL.createObjectURL(new Blob([content], { type: `${mime};charset=utf-8` }));
     try {
-      await chrome.downloads.download({ url: blobUrl, filename, saveAs: true });
+      await chrome.downloads.download({ url: blobUrl, filename, saveAs });
     } catch (downloadError) {
       const anchor = document.createElement("a");
       anchor.href = blobUrl;
@@ -1619,10 +1623,18 @@
 
   async function redditStates() {
     try {
-      const got = await chrome.storage.local.get({ redditCaptureState: null, redditUnsaveState: null });
-      return { capture: got.redditCaptureState, unsave: got.redditUnsaveState };
+      const got = await chrome.storage.local.get({
+        xCaptionsState: null,
+        redditCaptureState: null,
+        redditUnsaveState: null,
+      });
+      return {
+        captions: got.xCaptionsState,
+        capture: got.redditCaptureState,
+        unsave: got.redditUnsaveState,
+      };
     } catch {
-      return { capture: null, unsave: null };
+      return { captions: null, capture: null, unsave: null };
     }
   }
 
@@ -1630,17 +1642,19 @@
     followActiveTab();
     /* Show the skeleton only while the first storage read is in flight. */
     el.stats.classList.add("skeleton");
-    const [, , , reddit] = await Promise.all([loadTheme(), renderTabHint(), loadState(), redditStates()]);
+    const [, , , extra] = await Promise.all([loadTheme(), renderTabHint(), loadState(), redditStates()]);
     el.stats.classList.remove("skeleton");
 
     /* Open on the surface that matters right now: a live engine first (X
        engines, then Reddit), then whatever page the user is actually on. */
     const captureLive = currentState?.status === "capturing" || currentState?.status === "paused";
+    const captionsLive = ["running", "paused"].includes(extra.captions?.status);
     const unfollowLive = ["running", "navigating", "paused"].includes(ufState?.status);
     const unsaveLive = ["running", "paused", "stopped_by_error"].includes(usState?.status);
-    const redditUnsaveLive = ["running", "paused", "stopped_by_error"].includes(reddit.unsave?.status);
-    const redditCaptureLive = ["running", "paused"].includes(reddit.capture?.status);
+    const redditUnsaveLive = ["running", "paused", "stopped_by_error"].includes(extra.unsave?.status);
+    const redditCaptureLive = ["running", "paused"].includes(extra.capture?.status);
     if (captureLive) selectTab("capture");
+    else if (captionsLive) selectTab("captions");
     else if (unfollowLive) selectTab("unfollow");
     else if (unsaveLive) selectTab("unsave");
     else if (redditUnsaveLive) selectTab("reddit-unsave");

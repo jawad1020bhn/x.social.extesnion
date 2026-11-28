@@ -80,7 +80,7 @@
       if (match) {
         const [, queryId, operation] = match;
         if (operation && queryId) observedQueryIds.set(operation, queryId);
-        if (/^(Bookmarks|BookmarksAll)$/.test(operation)) {
+        if (/^(Bookmarks|BookmarksAll)$|History/i.test(operation)) {
           bookmarkRequest = { url: new URL(text, location.href).href, method: String(method).toUpperCase(), body: typeof body === "string" ? body : null };
         }
       }
@@ -351,7 +351,7 @@
   /* Bookmark removal has its own channel and operation cache. No REST guess
      or DeleteAll mutation: one exact tweet ID, one confirmed DeleteBookmark. */
   async function executeBookmark(data, signal) {
-    if (!/^\/i\/bookmarks\/?$/.test(location.pathname)) return { outcome: "open-bookmarks" };
+    if (!/^\/i\/history\/?$/.test(location.pathname)) return { outcome: "open-bookmarks" };
     const account = () => {
       try { return /(?:^|;\s*)twid=u=(\d+)(?:;|$)/.exec(decodeURIComponent(document.cookie || ""))?.[1]; }
       catch { return null; }
@@ -381,7 +381,7 @@
     if (data.type !== "exec" || !/^\d+$/.test(String(data.tweetId || ""))) return { outcome: "invalid-target" };
     const queryId = observedQueryIds.get("DeleteBookmark") || await discoverQueryIdFromBundles("DeleteBookmark", signal);
     if (!queryId) return { outcome: "calibration-needed" };
-    if (account() !== data.accountId || !/^\/i\/bookmarks\/?$/.test(location.pathname)) return { outcome: "account-changed" };
+    if (account() !== data.accountId || !/^\/i\/history\/?$/.test(location.pathname)) return { outcome: "account-changed" };
     signal.throwIfAborted();
     const response = await postJson(`${API_ORIGIN}/i/api/graphql/${encodeURIComponent(queryId)}/DeleteBookmark`, {
       variables: { tweet_id: String(data.tweetId) }, queryId,

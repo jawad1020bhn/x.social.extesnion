@@ -67,7 +67,7 @@
   </div>
 
   <!-- X jobs -->
-  <div class="tabs" role="tablist" aria-label="X sections" data-site="x">
+  <div class="tabs tabs--5" role="tablist" aria-label="X sections" data-site="x">
     <button type="button" class="tab m3e-state" id="tabCapture" role="tab"
       aria-selected="true" aria-controls="panelCapture" tabindex="0"
       data-tab="capture" data-site="x" data-label="Capture">
@@ -76,6 +76,18 @@
       </svg>
       <span>Capture</span>
       <span class="tab__dot" id="captureDot" data-state="" hidden aria-hidden="true"></span>
+    </button>
+
+    <button type="button" class="tab m3e-state" id="tabCaptions" role="tab"
+      aria-selected="false" aria-controls="panelCaptions" tabindex="-1"
+      data-tab="captions" data-site="x" data-label="Captions">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="5" width="18" height="14" rx="2"/>
+        <line x1="7" y1="10" x2="17" y2="10"/>
+        <line x1="7" y1="14" x2="13" y2="14"/>
+      </svg>
+      <span>Captions</span>
+      <span class="tab__dot" id="captionsDot" data-state="" hidden aria-hidden="true"></span>
     </button>
 
     <button type="button" class="tab m3e-state" id="tabUnfollow" role="tab"
@@ -246,7 +258,130 @@
 
       <details class="disclosure">
         <summary class="m3e-label-large">How it works</summary>
-        <p class="m3e-body-small">Open <strong>x.com/i/bookmarks</strong> and keep the tab open. The sweep accelerates through rendered rows and brakes at the infinite-scroll boundary, waiting on X's own bookmark responses rather than fixed delays. Posts are stored in 256-item chunks; pause and stop keep everything already saved.</p>
+        <p class="m3e-body-small">Open <strong>x.com/i/history</strong> and keep the tab open. The sweep accelerates through rendered rows and brakes at the infinite-scroll boundary, waiting on X's own timeline responses rather than fixed delays. Posts are stored in 256-item chunks; pause and stop keep everything already saved.</p>
+      </details>
+    </section>
+
+    <!-- =====================================================================
+         X · Captions
+         ===================================================================== -->
+    <section class="panel" id="panelCaptions" data-panel="captions" data-site="x" role="tabpanel" aria-labelledby="tabCaptions" hidden>
+      <section class="status" id="capStatusCard" data-status="idle" aria-labelledby="capStatusLabel">
+        <div class="status__row">
+          <span class="status__dot" aria-hidden="true"></span>
+          <div class="status__text">
+            <p class="m3e-title-medium m3e-title-medium--emphasized status__label" id="capStatusLabel">Idle</p>
+            <p class="m3e-body-small status__detail" id="capStatusDetail" aria-live="polite">No caption harvest yet.</p>
+          </div>
+        </div>
+
+        <div class="status__progress" id="capProgressHost" hidden>
+          <div class="m3e-progress m3e-progress--wavy" role="progressbar"
+            aria-label="Caption extraction in progress" aria-valuetext="Extracting captions">
+            <svg class="m3e-progress__wave" aria-hidden="true">
+              <defs>
+                <pattern id="m3e-wave-cap" width="32" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M-32 5 Q-24 1 -16 5 T0 5 T16 5 T32 5 T48 5 T64 5"
+                    fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+                </pattern>
+              </defs>
+              <rect class="m3e-progress__wave-fill"
+                x="-32" y="0" width="calc(100% + 64px)" height="10" fill="url(#m3e-wave-cap)" />
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <dl class="stats" id="capStats">
+        <div class="stat stat--cap-valid m3e-state">
+          <dt class="m3e-label-small stat__label">Valid</dt>
+          <dd class="m3e-title-large m3e-title-large--emphasized m3e-tabular stat__value" id="capValid">0</dd>
+        </div>
+        <div class="stat stat--cap-arabic m3e-state">
+          <dt class="m3e-label-small stat__label">Arabic</dt>
+          <dd class="m3e-title-large m3e-title-large--emphasized m3e-tabular stat__value" id="capArabic">0</dd>
+        </div>
+        <div class="stat stat--cap-ignored m3e-state">
+          <dt class="m3e-label-small stat__label">Ignored</dt>
+          <dd class="m3e-title-large m3e-title-large--emphasized m3e-tabular stat__value" id="capIgnored">0</dd>
+        </div>
+        <div class="stat stat--cap-pages m3e-state">
+          <dt class="m3e-label-small stat__label">Pages</dt>
+          <dd class="m3e-title-large m3e-title-large--emphasized m3e-tabular stat__value" id="capPages">0</dd>
+        </div>
+      </dl>
+      <p class="stats__hint" id="capHint">Keeps ≥3 words (≥1 non-tag, ≥8 chars) · strips URLs</p>
+
+      <div class="controls" id="capControls">
+        <button type="button" class="m3e-button m3e-button--filled m3e-button--m m3e-button--block m3e-state" id="capStartBtn">
+          <span id="capStartIcon" class="m3e-button__icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          </span>
+          <span id="capStartLabel">Start extraction</span>
+        </button>
+
+        <div class="controls__row" role="group" aria-label="Caption extraction controls">
+          <button type="button" class="m3e-button m3e-button--tonal m3e-button--s m3e-state" id="capPauseBtn" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="4" width="4" height="16" />
+              <rect x="14" y="4" width="4" height="16" />
+            </svg>
+            <span>Pause</span>
+          </button>
+          <button type="button" class="m3e-button m3e-button--tonal m3e-button--s m3e-state" id="capStopBtn" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+            </svg>
+            <span>Stop</span>
+          </button>
+        </div>
+      </div>
+
+      <button type="button" class="m3e-button m3e-button--tonal m3e-button--s m3e-button--block m3e-state" id="capExportBothBtn" disabled
+        title="Download X_Bookmarks_ALL and X_Bookmarks_ARABIC UTF-8 .txt files">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v12"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+        </svg>
+        <span id="capExportBothLabel">Export TXT</span>
+      </button>
+
+      <div class="export__grid">
+        <button type="button" class="m3e-button m3e-button--outlined m3e-button--s m3e-state" id="capExportAllBtn" disabled
+          title="Download all valid captions (.txt)">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="14" y2="17"/>
+          </svg>
+          <span id="capExportAllLabel">All TXT</span>
+        </button>
+        <button type="button" class="m3e-button m3e-button--outlined m3e-button--s m3e-state" id="capExportArabicBtn" disabled
+          title="Download Arabic valid captions (.txt)">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="16" y1="13" x2="8" y2="13"/>
+            <line x1="16" y1="17" x2="11" y2="17"/>
+          </svg>
+          <span id="capExportArabicLabel">Arabic TXT</span>
+        </button>
+      </div>
+
+      <div class="panel__foot">
+        <span class="panel__foot-note m3e-body-small">UTF-8 TXT · captions separated by ---</span>
+        <button type="button" class="m3e-button m3e-button--text m3e-button--xs m3e-state controls__panic" id="capResetBtn" disabled>Clear captions</button>
+      </div>
+
+      <details class="disclosure">
+        <summary class="m3e-label-large">Filter &amp; Arabic rules</summary>
+        <p class="m3e-body-small">Strips <strong>RT @user</strong> prefixes and all URLs, then keeps captions with at least <strong>8 characters</strong>, <strong>3 words</strong> (hashtags count, @mentions and emojis/numbers without letters do not), and <strong>1 non-hashtag word</strong>. Arabic captions match either X's <strong>lang="ar"</strong> tag with ≥3 Arabic characters, or ≥3 Arabic characters, ≥2 Arabic words, and ≥25% Arabic letter ratio after stripping mentions and hashtags.</p>
+      </details>
+      <details class="disclosure">
+        <summary class="m3e-label-large">How it works</summary>
+        <p class="m3e-body-small">Open <strong>x.com/i/history</strong> and start. Reads X's authenticated timeline GraphQL responses (including long <em>note_tweet</em> posts and pre-loaded initial rows) with a safe DOM fallback that ignores quoted tweets and upgrades truncated DOM text when API data arrives.</p>
       </details>
     </section>
 
@@ -388,7 +523,7 @@
         <summary class="m3e-label-large">Before you start</summary>
         <ol class="unsave-checklist m3e-body-small">
           <li>Capture and export your bookmarks first if you want an independent copy.</li>
-          <li>Open <strong>x.com/i/bookmarks</strong> in the signed-in account you want to clear. Keep that tab open.</li>
+          <li>Open <strong>x.com/i/history</strong> in the signed-in account you want to clear. Keep that tab open.</li>
           <li>Start and confirm. Pause or stop at any time; the in-flight request finishes before the checkpoint is saved.</li>
           <li>Download <strong>Backup JSON</strong> to review removed posts. It preserves post data and links, not downloaded media files.</li>
         </ol>
@@ -745,7 +880,9 @@
 <script src="m3e/interactions.js"></script>
 <script src="store.js"></script>
 <script src="audit.js"></script>
+<script src="captions.js"></script>
 <script src="popup.js"></script>
+<script src="captions-panel.js"></script>
 <script src="reddit-saved.js"></script>
 <script src="reddit-video.js"></script>
 <script src="reddit-panel.js"></script>

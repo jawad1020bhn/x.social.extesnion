@@ -164,6 +164,8 @@ body {
   background: var(--md-sys-color-surface-container);
 }
 .tabs--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tabs--5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.tabs--5 .tab { font-size: 11px; padding-inline: 2px; }
 .tabs[hidden] { display: none; }
 
 .tab {
@@ -867,11 +869,28 @@ body {
 .stat--ru-queued[data-nonzero="true"] .stat__value { color: var(--md-sys-color-tertiary); }
 .stat--ru-failed[data-nonzero="true"] { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 
+/* Captions tiles follow the same semantic roles: primary = valid captions,
+   secondary-container = Arabic subset highlight. */
+.stat--cap-valid[data-nonzero="true"] .stat__value { color: var(--md-sys-color-primary); }
+.stat--cap-arabic[data-nonzero="true"] {
+  background: var(--md-sys-color-secondary-container);
+}
+.stat--cap-arabic[data-nonzero="true"] .stat__label,
+.stat--cap-arabic[data-nonzero="true"] .stat__value {
+  color: var(--md-sys-color-on-secondary-container);
+}
+
 /* =============================================================================
    Panel widths
    Chrome lets the user resize the side panel. Under ~340px the four stat tiles
    would wrap unevenly, so they fall back to a 2 × 2 grid; the site pair stacks.
    ============================================================================= */
+@media (max-width: 360px) {
+  .tabs--5 { gap: 1px; padding: 3px; }
+  .tabs--5 .tab { font-size: 10px; padding-inline: 1px; gap: 2px; }
+  .tabs--5 .tab > svg { width: 16px; height: 16px; }
+}
+
 @media (max-width: 340px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sites { grid-template-columns: 1fr; }

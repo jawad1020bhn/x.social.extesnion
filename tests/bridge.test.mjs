@@ -6,7 +6,7 @@ const code = readFileSync(new URL("../bridge.js", import.meta.url), "utf8");
 const tick = () => new Promise((done) => setImmediate(done));
 function harness({ bundles = '', cookie = "twid=u%3D42; ct0=test-csrf", fetch: customFetch } = {}) {
   const listeners = [], replies = [], calls = [];
-  const location = { origin: "https://x.com", href: "https://x.com/i/bookmarks", pathname: "/i/bookmarks" };
+  const location = { origin: "https://x.com", href: "https://x.com/i/history", pathname: "/i/history" };
   const document = { cookie, scripts: bundles ? [{ src: "https://abs.twimg.com/responsive-web/client-web/main.test.js" }] : [] };
   class XHR { open() {} setRequestHeader() {} send() {} }
   const window = { XMLHttpRequest: XHR, addEventListener: (_type, fn) => listeners.push(fn), postMessage: (msg) => replies.push(msg),
@@ -64,12 +64,12 @@ test("bundle discovery keeps DeleteBookmark and UnfollowUser caches separate and
   assert.equal(ping.queryId, "unfollow-operation-1234");
 });
 
-test("bridge refuses different accounts, folder routes and unknown mutation IDs without a fallback write", async () => {
+test("bridge refuses different accounts, wrong routes and unknown mutation IDs without a fallback write", async () => {
   const h = harness();
   assert.equal((await h.rpc({ type: "exec", accountId: "99", tweetId: "101" })).outcome, "account-changed");
-  h.location.pathname = "/i/bookmarks/folder/1";
-  assert.equal((await h.rpc({ type: "exec", accountId: "42", tweetId: "101" })).outcome, "open-bookmarks");
   h.location.pathname = "/i/bookmarks";
+  assert.equal((await h.rpc({ type: "exec", accountId: "42", tweetId: "101" })).outcome, "open-bookmarks");
+  h.location.pathname = "/i/history";
   assert.equal((await h.rpc({ type: "exec", accountId: "42", tweetId: "101" })).outcome, "calibration-needed");
   assert.equal(h.calls.length, 0, "no guessed bulk endpoint or REST fallback");
 });
