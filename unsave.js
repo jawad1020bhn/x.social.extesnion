@@ -6,7 +6,7 @@ const US = (() => {
   const STATE = "xUnsaveState", SESSION = "xUnsaveSession", BACKUP = "xUnsaveBackup";
   const OWNER = "xUnsaveOwner", PREFIX = "xUnsavePost.";
   const config = { maxRuntimeMs: 3 * 60 * 60 * 1000, maxRunCount: 2500, sessionMaxAgeMs: 7 * 86400000, heartbeatMs: 15000, bridgeTimeoutMs: 40000, maxErrors: 5, emptyChecks: 2 };
-  const onBookmarks = () => location.origin === "https://x.com" && /^\/i\/bookmarks\/?$/.test(location.pathname);
+  const onBookmarks = () => location.origin === "https://x.com" && /^\/i\/history\/?$/.test(location.pathname);
   const account = () => XBookmarkRemoval.accountId(document.cookie);
   const keyFor = (accountId, id) => PREFIX + accountId + "." + id;
   const defaults = () => ({ discovered: 0, pending: 0, unsaved: 0, failed: 0, rateLimits: 0, responses: 0, perMin: 0, runCount: 0, backup: 0 });

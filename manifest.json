@@ -44,10 +44,12 @@
         "engine-lock.js",
         "timeline.js",
         "bookmarks.js",
+        "captions.js",
         "following.js",
         "pacing.js",
         "store.js",
         "content.js",
+        "captions-engine.js",
         "unfollow.js",
         "unsave.js"
       ],

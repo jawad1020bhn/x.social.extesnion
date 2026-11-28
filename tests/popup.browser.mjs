@@ -28,7 +28,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); if (server) await new Promise((done) => server.close(done)); });
 const REDDIT_SAVED = "https://old.reddit.com/user/jawad/saved/";
-async function popup(t, height = 720, dark = false, width = 420, tabUrl = "https://x.com/i/bookmarks") {
+async function popup(t, height = 720, dark = false, width = 420, tabUrl = "https://x.com/i/history") {
   const page = await browser.newPage(); t.after(() => page.isClosed() ? undefined : page.close());
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -52,7 +52,21 @@ async function popup(t, height = 720, dark = false, width = 420, tabUrl = "https
         // Probes are not commands: the Reddit panels ask the tab for its state on every context change.
         if (msg.type === "reddit:getState") return { ok: true, state: values.redditCaptureState || null, loggedIn: true };
         if (msg.type === "reddit-unsave:get-state") return { ok: true, state: values.redditUnsaveState || null, account: "jawad", loggedIn: true, live: false };
+        if (msg.type === "captions-get-state") return values.xCaptionsState || { status: "idle", stats: {} };
         window.commands.push(msg.type);
+        const capStatus = { "captions-start": "running", "captions-pause": "paused", "captions-stop": "stopped_by_user" }[msg.type];
+        if (capStatus) {
+          emit("xCaptionsChunk.000000", [
+            { tweet_id: "1", text: "Valid English caption from bookmarks", lang: "en", arabic: false },
+            { tweet_id: "2", text: "سبحان الله وبحمده سبحان الله العظيم", lang: "ar", arabic: true },
+          ]);
+          emit("xCaptionsMeta", { version: 1, chunkSize: 256, chunkCount: 1, total: 2, arabic: 1, ignored: 4, updatedAt: new Date().toISOString() });
+          emit("xCaptionsState", { status: capStatus, updatedAt: new Date().toISOString(), stats: { valid: 2, arabic: 1, ignored: 4, pages: 1, upgraded: 1, warnings: 0 } });
+        }
+        if (msg.type === "captions-reset") {
+          emit("xCaptionsState", null);
+          emit("xCaptionsMeta", null);
+        }
         const status = { "unsave-start": "running", "unsave-pause": "paused", "unsave-stop": "stopped_by_user" }[msg.type];
         if (status) emit("xUnsaveState", { status, updatedAt: new Date().toISOString(), stats: { pending: 123, unsaved: 17, failed: 0, perMin: 19 } });
         if (msg.type === "unsave-reset") emit("xUnsaveState", null);
@@ -71,10 +85,10 @@ async function popup(t, height = 720, dark = false, width = 420, tabUrl = "https
 
 const visibleTabs = (page) => page.$$eval('[role="tab"]', (els) => els.filter((el) => !el.closest("[hidden]")).length);
 
-test("four accessible X tabs and a taller scrolling Unsave panel fit both preferred and Chrome-capped heights", async (t) => {
+test("five accessible X tabs and a taller scrolling Unsave panel fit both preferred and Chrome-capped heights", async (t) => {
   for (const height of [720, 600]) {
     const page = await popup(t, height, height === 600);
-    assert.equal(await visibleTabs(page), 4);
+    assert.equal(await visibleTabs(page), 5);
     assert.equal(await page.$eval("#siteX", (el) => el.getAttribute("aria-pressed")), "true");
     await page.click("#tabUnsave");
     assert.equal(await page.$eval("#panelUnsave", (el) => el.hidden), false);
@@ -83,13 +97,15 @@ test("four accessible X tabs and a taller scrolling Unsave panel fit both prefer
       return { scrollable: body.scrollHeight > body.clientHeight, overflow: document.documentElement.scrollWidth > innerWidth, footer: document.querySelector(".popup__foot").getBoundingClientRect().bottom <= innerHeight };
     });
     assert.equal(metrics.scrollable, true, "longer panel scrolls inside the popup");
-    assert.equal(metrics.overflow, false, "four tabs do not clip horizontally");
+    assert.equal(metrics.overflow, false, "five tabs do not clip horizontally");
     assert.equal(metrics.footer, true, "footer stays in the capped viewport");
     await page.screenshot({ path: resolve(SHOTS, `unsave-${height}.png`) });
     await page.evaluate(axe.source);
     const results = await page.evaluate(() => window.axe.run("#panelUnsave", { runOnly: { type: "rule", values: ["button-name", "color-contrast", "aria-valid-attr-value"] } }));
     assert.deepEqual(results.violations.map((v) => v.id), []);
-    await page.focus("#tabCapture"); await page.keyboard.press("Home"); await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight");
+    await page.focus("#tabCapture"); await page.keyboard.press("Home"); await page.keyboard.press("ArrowRight");
+    assert.equal(await page.$eval("#tabCaptions", (el) => el.getAttribute("aria-selected")), "true");
+    await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight");
     assert.equal(await page.$eval("#tabUnsave", (el) => el.getAttribute("aria-selected")), "true");
     await page.$eval("#popupBody", (el) => { el.scrollTop = el.scrollHeight; });
     await page.screenshot({ path: resolve(SHOTS, `unsave-${height}-scrolled.png`) });
@@ -109,7 +125,7 @@ test("side panel reflows across narrow, default and wide widths without horizont
     }));
     const metrics = await measure();
     assert.equal(metrics.overflow, false, `no horizontal overflow at ${width}px`);
-    assert.equal(metrics.tabs, 4, "four X tabs at every width");
+    assert.equal(metrics.tabs, 5, "five X tabs at every width");
     assert.equal(metrics.footer, true, `footer stays visible at ${width}px`);
     assert.equal(metrics.tabsFit, true, `tab labels are not clipped at ${width}px`);
     assert.equal(metrics.sitesFit, true, `site cards are not clipped at ${width}px`);
@@ -191,3 +207,25 @@ test("Reddit opens on its own tabs when the saved list is active; Unsave require
   await page.screenshot({ path: resolve(SHOTS, "reddit-unsave-paused.png") });
   assert.deepEqual(await page.evaluate(() => window.commands), ["reddit-unsave:start", "reddit-unsave:pause"]);
 });
+
+test("Captions tab drives start/pause/stop, mirrors live Valid/Arabic/Ignored counters, and enables TXT exports", async (t) => {
+  const page = await popup(t);
+  await page.click("#tabCaptions");
+  assert.equal(await page.$eval("#panelCaptions", (el) => el.hidden), false);
+  await page.evaluate(axe.source);
+  const results = await page.evaluate(() => window.axe.run("#panelCaptions", { runOnly: { type: "rule", values: ["button-name", "color-contrast", "aria-valid-attr-value"] } }));
+  assert.deepEqual(results.violations.map((v) => v.id), []);
+  await page.click("#capStartBtn");
+  await page.waitForFunction(() => document.querySelector("#capValid").textContent === "2");
+  assert.equal(await page.$eval("#capArabic", (el) => el.textContent), "1");
+  assert.equal(await page.$eval("#capIgnored", (el) => el.textContent), "4");
+  assert.equal(await page.$eval("#captionsDot", (el) => el.hidden), false);
+  await page.click("#capPauseBtn");
+  await page.waitForFunction(() => document.querySelector("#capStartLabel").textContent === "Resume extraction");
+  assert.equal(await page.$eval("#capExportBothBtn", (el) => el.disabled), false);
+  assert.equal(await page.$eval("#capExportArabicBtn", (el) => el.disabled), false);
+  await page.click("#capStopBtn");
+  await page.waitForFunction(() => document.querySelector("#capStatusCard").dataset.status === "stopped_by_user");
+  assert.deepEqual(await page.evaluate(() => window.commands), ["captions-start", "captions-pause", "captions-stop"]);
+});
+

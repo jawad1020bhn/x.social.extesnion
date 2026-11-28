@@ -63,3 +63,27 @@ test("ignores unrelated GraphQL timelines instead of collecting arbitrary tweets
   assert.equal(page.recognized, false);
   assert.deepEqual(page.tweets, []);
 });
+
+test("recognizes X /i/history timeline envelopes alongside bookmark envelopes", () => {
+  const json = {
+    data: {
+      viewer: {
+        history_timeline: {
+          timeline: {
+            instructions: [
+              {
+                type: "TimelineAddEntries",
+                entries: [
+                  { entryId: "tweet-505", content: { itemContent: { tweet_results: { result: tweet(505) } } } },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const page = timeline.extractPage(json);
+  assert.equal(page.recognized, true);
+  assert.deepEqual(page.tweets.map((item) => item.rest_id), ["505"]);
+});

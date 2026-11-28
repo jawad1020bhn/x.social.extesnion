@@ -2,7 +2,7 @@
 
 A local Chrome/Chromium MV3 side-panel extension for two sites, one account each:
 
-- **X** — captures the signed-in account's **Bookmarks** timeline into an XReels-compatible JSON export, plus paced **Unfollow everyone** and **Unsave all bookmarks** engines with local backups and saved checkpoints.
+- **X** — captures the signed-in account's **Bookmarks** timeline into an XReels-compatible JSON export, extracts filtered plain-text **Captions** (`ALL` + `ARABIC` `.txt`), and provides paced **Unfollow everyone** and **Unsave all bookmarks** engines with local backups and saved checkpoints.
 - **Reddit** — captures the signed-in account's **NSFW saved posts** from old.reddit.com (with playable video URLs), plus a paced **Unsave NSFW saved posts** engine built on the same backup-before-delete, verify-before-complete model.
 
 (The extension was called *X Bookmarks Exporter* until 1.5; existing installs and storage keys are unchanged.)
@@ -11,7 +11,7 @@ A local Chrome/Chromium MV3 side-panel extension for two sites, one account each
 
 1. Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Requires Chrome 116 or newer.
 2. Select this `xextension/` directory.
-3. Sign in to X and open `https://x.com/i/bookmarks` in the active tab.
+3. Sign in to X and open `https://x.com/i/history` in the active tab.
 4. Click the toolbar icon to open the **side panel**, then select **Start capture**. Keep the tab open while the adaptive sweep runs. Pause/stop are safe; completed chunks are persisted as it goes.
 5. Select **XReels JSON** to download a full `{ export_version, bookmarks: [...] }` export. In XReels, choose **Import → Upload JSON**. The export contains text-only bookmarks too; enable **Settings → Keep text-only posts** in XReels if they should appear in the media library.
 
@@ -20,7 +20,7 @@ A local Chrome/Chromium MV3 side-panel extension for two sites, one account each
 The UI runs in Chrome's **side panel**, not a popup. Clicking the toolbar icon opens it (`openPanelOnActionClick`), and it stays open while you move between tabs. The panel takes the full height of the window and whatever width you give it, so nothing is pinned to a fixed frame. The header, site switcher, tabs, activity and footer stay in view, and only the middle region scrolls, so long checklists and recovery instructions remain reachable.
 
 - The first row picks the **site**: **X** or **Reddit**. Each card shows what is in its local library (bookmarks / NSFW saved posts) and carries the same running/paused dot as the tabs, so a run on one site stays visible while you work on the other.
-- Each site has its own job tabs with the same vocabulary. X: **Capture**, **Unfollow**, **Unsave**, **Export**. Reddit: **Capture**, **Unsave**, **Export**. Arrow/Home/End keys navigate within the visible tablist; each site remembers its last tab.
+- Each site has its own job tabs with the same vocabulary. X: **Capture**, **Captions**, **Unfollow**, **Unsave**, **Export**. Reddit: **Capture**, **Unsave**, **Export**. Arrow/Home/End keys navigate within the visible tablist; each site remembers its last tab.
 - Every job panel is built the same way: a status card (colour + dot shape + word, never colour alone), four counters, one primary action, Pause/Stop, then backup/reset in the panel foot and the explanations in collapsible disclosures. Destructive primaries use the error role; capture primaries are filled.
 - The panel opens on whatever matters now: a live X engine, then a live Reddit engine, then the site of the page you are looking at.
 - Below about 340px wide the stat tiles drop to a 2 × 2 grid and the site cards stack. Above about 680px the content holds a centred reading column.
@@ -37,6 +37,16 @@ The extension observes the authenticated page's bookmark-timeline responses; it 
 - Data is stored in 256-post chunks to avoid rewriting the entire archive after every batch. Existing `xBookmarks` arrays are migrated lazily and kept compatible with older installs. Export refuses to silently proceed if a chunk is missing or the stored count does not match its metadata.
 - **Coverage check** compares unique tweet IDs observed in captured X responses with IDs persisted in the library, reports duplicates/invalid IDs, and shows large Snowflake-ID jumps as *heuristic hints only*. X does not expose a reliable total bookmark count in this flow, and ID gaps alone can never prove a skipped bookmark.
 - Reaching a quiet end after repeated bottom checks is a strong operational signal, not a guarantee that X served every historical/locked/deleted bookmark.
+
+## Extract bookmark captions (filtered TXT harvest)
+
+Open **`https://x.com/i/history`**, switch to **X → Captions**, and select **Start extraction**.
+
+- **Cleaning**: strips `RT @user` prefixes, removes all `http(s)` and `pic.twitter.com` / `pic.x.com` URLs, decodes GraphQL HTML entities, strips zero-width characters, and collapses whitespace into clean prose.
+- **Caption quality filter**: keeps only captions with `≥ 8` characters, `≥ 3` words (`#hashtags` count toward total words; `@mentions`, emojis, and letterless numbers do not), and `≥ 1` non-hashtag word. Rejected bookmark IDs are counted under **Ignored**.
+- **Arabic detection**: classifies a valid caption as Arabic when X's post language is `ar` with `≥ 3` Arabic characters, or when the caption (after stripping `@mentions`, `#hashtags`, and URLs) contains `≥ 3` Arabic characters, `≥ 2` Arabic words, and `≥ 25%` Arabic-to-letter ratio.
+- **GraphQL + safe DOM fallback**: reads pre-loaded and live authenticated Bookmarks GraphQL responses (preferring full `note_tweet` essays over truncated `full_text` previews and unwrapping retweets), supplemented by a fault-tolerant DOM fallback that excludes quoted-tweet cards and upgrades truncated DOM text whenever fuller API data arrives.
+- **TXT export**: **Export TXT** downloads UTF-8 BOM `.txt` files separated by `\n\n---\n\n` (`X_Bookmarks_ALL_YYYY-MM-DD_<count>.txt` plus `X_Bookmarks_ARABIC_YYYY-MM-DD_<count>.txt` when Arabic captions are present), or individual **All TXT** / **Arabic TXT** files. Shares the browser-owned X engine Web Lock (`XEngineLock`) and stores captions in 256-item chunks (`xCaptionsMeta` / `xCaptionsChunk.*`).
 
 ## Unfollow everyone (paced mass-unfollow)
 
@@ -59,8 +69,7 @@ After updating, **reload the extension in `chrome://extensions` and refresh your
 X tab** so the new MAIN-world bridge and content scripts are installed.
 
 1. Capture/export first if you want an independent archive.
-2. Open the signed-in account's main **`https://x.com/i/bookmarks`** page (not a
-   bookmark folder), then choose **Unsave → Unsave all bookmarks**.
+2. Open the signed-in account's **`https://x.com/i/history`** page, then choose **Unsave → Unsave all bookmarks**.
 3. Read and confirm the destructive-action dialog. Cancel sends no Start command.
 4. Keep the X tab open. Closing the side panel does not interrupt the engine.
    **Pause** or **Stop** waits for the single in-flight request and saves the

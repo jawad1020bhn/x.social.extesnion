@@ -7,15 +7,23 @@
     return url.includes("/graphql/") || url.includes("/i/api/");
   };
 
+  const onHistoryRoute = () => {
+    try { return /^\/i\/history(?:\/|$)/i.test(location.pathname || ""); }
+    catch { return false; }
+  };
+
   const isBookmarkRoute = (url, body = "") => {
-    try { return /bookmark/i.test(decodeURIComponent(String(url || "") + " " + String(body || ""))); }
-    catch { return /bookmark/i.test(String(url || "") + " " + String(body || "")); }
+    if (onHistoryRoute()) return true;
+    try { return /bookmark|history/i.test(decodeURIComponent(String(url || "") + " " + String(body || ""))); }
+    catch { return /bookmark|history/i.test(String(url || "") + " " + String(body || "")); }
   };
 
   // The response shape is the authority on successful requests; endpoint slugs
   // vary as X rolls GraphQL operation IDs.
-  const isBookmarkTimelineText = (text) => typeof text === "string" &&
-    /bookmark_(?:timeline|collection)/i.test(text) && /instructions/i.test(text);
+  const isBookmarkTimelineText = (text) => typeof text === "string" && /instructions/i.test(text) && (
+    /bookmark_(?:timeline|collection)|history_timeline|timeline_response/i.test(text) ||
+    (onHistoryRoute() && /"tweet_results"|"TimelineAddEntries"|"cursor-/i.test(text))
+  );
 
   // Following-list responses share the profile-timeline envelope. Forwarded
   // alongside bookmarks; each consumer filters by its own parser.

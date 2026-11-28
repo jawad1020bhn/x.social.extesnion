@@ -12,7 +12,7 @@ function leasePool() {
   let held = false;
   return { async acquire() { if (held) return null; held = true; return () => { held = false; }; }, get held() { return held; } };
 }
-function harness({ data = {}, lock = leasePool(), failBackup = false, execute, scan, pathname = "/i/bookmarks", cookie = "twid=u%3D42; ct0=test", now = Date.now } = {}) {
+function harness({ data = {}, lock = leasePool(), failBackup = false, execute, scan, pathname = "/i/history", cookie = "twid=u%3D42; ct0=test", now = Date.now } = {}) {
   const values = structuredClone(data), messages = [], listeners = new Map();
   let active = 0, maxActive = 0;
   const remaining = new Set(["101", "102"]);
@@ -121,9 +121,9 @@ test("a second tab or engine cannot run concurrently; account and folder changes
   const h = harness({ lock }); await tick();
   assert.equal((await h.engine.start()).reason, "engine-busy");
   hold();
-  h.location.pathname = "/i/bookmarks/folder/1";
-  assert.equal((await h.engine.start()).reason, "open-bookmarks");
   h.location.pathname = "/i/bookmarks";
+  assert.equal((await h.engine.start()).reason, "open-bookmarks");
+  h.location.pathname = "/i/history";
   h.values.xUnsaveSession = { accountId: "another", savedAt: Date.now() };
   assert.equal((await h.engine.start()).reason, "account-changed");
   assert.equal(lock.held, false);
