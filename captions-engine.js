@@ -129,65 +129,80 @@ const XC = (() => {
     }
   }
 
-  function getScrollTarget() {
-    const candidates = [
-      typeof document !== "undefined" ? document.querySelector?.('div[data-testid="scrollable"]') : null,
-      typeof document !== "undefined" ? document.scrollingElement : null,
-      typeof document !== "undefined" ? document.documentElement : null,
-      typeof document !== "undefined" ? document.body : null,
-    ].filter(Boolean);
-
-    for (const el of candidates) {
-      if ((Number(el.scrollHeight) || 0) > (Number(el.clientHeight) || 0) + 50) {
-        return el;
-      }
+  function scrollMetrics() {
+    const inner = typeof document !== "undefined" ? document.querySelector?.('div[data-testid="scrollable"]') : null;
+    if (inner && (Number(inner.scrollHeight) || 0) > (Number(inner.clientHeight) || 0) + 50) {
+      const height = Number(inner.scrollHeight) || 0;
+      const viewport = Math.max(1, Number(inner.clientHeight) || 800);
+      const y = Math.max(0, Number(inner.scrollTop) || 0);
+      return { target: inner, isRoot: false, height, viewport, y, bottom: Math.max(0, height - viewport) };
     }
-    return (typeof document !== "undefined" && (document.scrollingElement || document.documentElement)) || null;
+    const root =
+      (typeof document !== "undefined" && (document.scrollingElement || document.documentElement || document.body)) ||
+      null;
+    const height = Math.max(
+      Number(root?.scrollHeight) || 0,
+      Number(typeof document !== "undefined" ? document.body?.scrollHeight : 0) || 0,
+      Number(typeof document !== "undefined" ? document.documentElement?.scrollHeight : 0) || 0,
+    );
+    const viewport = Math.max(
+      1,
+      Number(typeof window !== "undefined" ? window.innerHeight : 0) ||
+        Number(typeof document !== "undefined" ? document.documentElement?.clientHeight : 0) ||
+        Number(root?.clientHeight) ||
+        800,
+    );
+    const y = Math.max(
+      Number(typeof window !== "undefined" ? window.scrollY : 0) || 0,
+      Number(root?.scrollTop) || 0,
+    );
+    return { target: root, isRoot: true, height, viewport, y, bottom: Math.max(0, height - viewport) };
   }
 
   function atBottom() {
     try {
-      const target = getScrollTarget();
-      if (!target) return true;
-      const isRoot =
-        target === document.documentElement ||
-        target === document.body ||
-        target === document.scrollingElement;
-      const top = isRoot
-        ? Math.max(Number(window.scrollY) || 0, Number(target.scrollTop) || 0)
-        : Number(target.scrollTop) || 0;
-      const clientH = Number(target.clientHeight) || Number(window.innerHeight) || 800;
-      const scrollH = Math.max(
-        Number(target.scrollHeight) || 0,
-        isRoot ? Number(document.body?.scrollHeight) || 0 : 0,
-      );
-      return scrollH - top - clientH < 700;
+      const { y, bottom } = scrollMetrics();
+      return bottom - y <= 50;
     } catch {
       return false;
     }
   }
 
-  function scrollNext() {
-    const cells = document.querySelectorAll?.('[data-testid="cellInnerDiv"]') || [];
-    const last = cells.length ? cells[cells.length - 1] : null;
-    if (last && typeof last.scrollIntoView === "function") {
-      try { last.scrollIntoView({ block: "end", behavior: "auto" }); } catch { /* ignore */ }
+  async function scrollToBottomAdaptive(run) {
+    const started = Date.now();
+    let steps = 0;
+    while (
+      !run.stop &&
+      !run.pause &&
+      steps < CONFIG.MAX_SCROLL_STEPS_PER_PASS &&
+      Date.now() - started < CONFIG.MAX_PASS_DURATION_MS
+    ) {
+      if (Date.now() < run.rateLimitedUntil) break;
+      scanDom(run);
+      const { target, isRoot, viewport, y, bottom } = scrollMetrics();
+      const remaining = bottom - y;
+      if (remaining <= 5) break;
+
+      // Cruise quickly through mounted rows; brake near the infinite-scroll
+      // trigger so X mounts the next page and issues its cursor query cleanly.
+      const nearBottom = remaining <= viewport * 2.25;
+      const multiplier = nearBottom ? CONFIG.NEAR_BOTTOM_STEP_VIEWPORTS : CONFIG.FAST_STEP_VIEWPORTS;
+      const step = Math.min(remaining, Math.max(300, Math.round(viewport * multiplier)));
+      if (isRoot) {
+        if (typeof window.scrollTo === "function") window.scrollTo(0, y + step);
+        else if (typeof window.scrollBy === "function") window.scrollBy(0, step);
+        else if (target) target.scrollTop = y + step;
+      } else if (target) {
+        if (typeof target.scrollTo === "function") target.scrollTo(0, y + step);
+        else target.scrollTop = y + step;
+      }
+      steps++;
+      await waitRun(run, nearBottom ? CONFIG.NEAR_BOTTOM_STEP_DELAY_MS : CONFIG.FAST_STEP_DELAY_MS);
     }
 
-    const target = getScrollTarget();
-    if (
-      !target ||
-      target === document.documentElement ||
-      target === document.body ||
-      target === document.scrollingElement
-    ) {
-      if (typeof window.scrollBy === "function") window.scrollBy(0, CONFIG.SCROLL_STEP_PX);
-      else if (typeof window.scrollTo === "function") window.scrollTo(0, (Number(window.scrollY) || 0) + CONFIG.SCROLL_STEP_PX);
-    } else if (typeof target.scrollBy === "function") {
-      target.scrollBy(0, CONFIG.SCROLL_STEP_PX);
-    } else {
-      target.scrollTop = (Number(target.scrollTop) || 0) + CONFIG.SCROLL_STEP_PX;
-    }
+    scanDom(run);
+    const { y, bottom } = scrollMetrics();
+    return { steps, reachedBottom: bottom - y <= 5 };
   }
 
   /**
@@ -386,6 +401,8 @@ const XC = (() => {
     };
   }
 
+  const SESSION_VERSION = 2;
+
   async function saveSession(run) {
     if (!run) {
       await chrome.storage.local.remove(SESSION_KEY);
@@ -393,7 +410,7 @@ const XC = (() => {
     }
     await chrome.storage.local.set({
       [SESSION_KEY]: {
-        version: 1,
+        version: SESSION_VERSION,
         startedAt: run.startedAt,
         savedAt: Date.now(),
         invalidIds: run.collector.invalidIds(),
@@ -409,7 +426,11 @@ const XC = (() => {
   async function loadSession() {
     const data = await chrome.storage.local.get(SESSION_KEY);
     const session = data[SESSION_KEY];
-    if (!session || Date.now() - Number(session.savedAt || 0) > SESSION_MAX_AGE_MS) {
+    if (
+      !session ||
+      session.version !== SESSION_VERSION ||
+      Date.now() - Number(session.savedAt || 0) > SESSION_MAX_AGE_MS
+    ) {
       if (session) await chrome.storage.local.remove(SESSION_KEY);
       return null;
     }
@@ -436,8 +457,10 @@ const XC = (() => {
 
   function cachePreStart(extracted) {
     if (!isHistoryRoute() || !extracted.recognized) return;
-    preStartPages++;
+    if (!extracted.hydrationOnly) preStartPages++;
     for (const item of extracted.items) {
+      const prev = preStartTweets.get(item.id);
+      if (prev && prev.text && !item.text) continue;
       if (preStartTweets.has(item.id)) preStartTweets.delete(item.id);
       preStartTweets.set(item.id, item);
     }
@@ -510,7 +533,8 @@ const XC = (() => {
     if (!extracted.recognized) return;
 
     run.requests++;
-    run.pages++;
+    if (!extracted.hydrationOnly) run.pages++;
+    run.activityVersion = (run.activityVersion || 0) + 1;
 
     let changed = 0;
     for (const item of extracted.items) {
@@ -519,6 +543,7 @@ const XC = (() => {
         text: item.text,
         lang: item.lang,
         source: "api",
+        unhydrated: Boolean(item.unhydrated),
       });
       if (res.added || res.updated) changed++;
       if (res.added || res.updated || res.ignored) run.dirty = true;
@@ -529,9 +554,7 @@ const XC = (() => {
       extracted.bottomCursor !== run.lastBottomCursor;
     if (extracted.bottomCursor) run.lastBottomCursor = extracted.bottomCursor;
 
-    // Wake the scroll waiter whenever valid captions changed OR X delivered a
-    // fresh page of bookmark entries (even if all entries on that page were
-    // media-only / ignored, pagination is still advancing).
+    // Wake the boundary waiter immediately when X delivers a timeline/hydration page.
     notifyBatch(run, changed || (extracted.items.length > 0 || cursorAdvanced ? 1 : 0));
 
     if (run.dirty && Date.now() - run.lastFlushAt >= FLUSH_INTERVAL_MS) {
@@ -590,25 +613,36 @@ const XC = (() => {
             await setState({ status: "running", rateLimitedUntil: 0, lastStopReason: null, stats: statsOf(run) });
           }
 
-          const gap = CONFIG.MIN_PAGE_GAP_MS + run.emptyPages * CONFIG.EMPTY_BACKOFF_MS;
-          const elapsed = Date.now() - run.lastPageAt;
-          if (elapsed < gap) {
-            await waitRun(run, gap - elapsed);
-            if (run.stop || run.pause) break;
-          }
-          run.lastPageAt = Date.now();
-
           const validBefore = run.collector.size;
           const ignoredBefore = run.collector.ignored;
           const pagesBefore = run.pages;
+          const activityBefore = run.activityVersion || 0;
           const cursorBefore = run.lastBottomCursor;
+          const heightBefore = scrollMetrics().height;
 
-          const batchPromise = waitForBatch(run, CONFIG.MAX_BATCH_WAIT_MS);
+          let scrollResult = { steps: 0, reachedBottom: true };
+          try {
+            scrollResult = await scrollToBottomAdaptive(run);
+          } catch (err) {
+            recordWarning(run, "scrollToBottomAdaptive failed", err);
+          }
+          if (run.stop || run.pause) break;
+          run.scrollBatches = (run.scrollBatches || 0) + 1;
 
-          try { scrollNext(); } catch (err) { recordWarning(run, "scrollNext failed", err); }
+          if (!scrollResult.reachedBottom) {
+            run.emptyPages = 0;
+            await responseQueue;
+            if (run.dirty && Date.now() - run.lastFlushAt >= FLUSH_INTERVAL_MS) {
+              await flushStore(run);
+            }
+            await setState({ status: "running", rateLimitedUntil: run.rateLimitedUntil, stats: statsOf(run) });
+            continue;
+          }
+
+          // Wait only at the pagination boundary; handleResponse wakes this
+          // immediately when X delivers the next page.
           try { clickRetryIfNeeded(run); } catch (err) { recordWarning(run, "clickRetry failed", err); }
-
-          await batchPromise;
+          await waitForBatch(run, CONFIG.RESPONSE_WAIT_MS);
           if (run.stop || run.pause) break;
           await nextFrame(run);
           await responseQueue;
@@ -617,11 +651,13 @@ const XC = (() => {
 
           const validAdded = run.collector.size - validBefore;
           const ignoredAdded = run.collector.ignored - ignoredBefore;
-          const pageAdvanced =
-            run.pages > pagesBefore &&
-            (validAdded > 0 || ignoredAdded > 0 || run.lastBottomCursor !== cursorBefore);
+          const { height: heightAfter, viewport } = scrollMetrics();
+          const significantGrowth = heightAfter - heightBefore > viewport * 1.25;
+          const responseProgressed =
+            (run.activityVersion || 0) > activityBefore &&
+            (validAdded > 0 || ignoredAdded > 0 || run.pages > pagesBefore || run.lastBottomCursor !== cursorBefore);
 
-          if (validAdded > 0 || pageAdvanced) {
+          if (validAdded > 0 || ignoredAdded > 0 || responseProgressed || significantGrowth) {
             run.emptyPages = 0;
           } else {
             run.emptyPages++;
@@ -801,7 +837,7 @@ const XC = (() => {
         loopPromise: null,
       };
 
-      // Drain pre-start GraphQL bookmark pages captured before Start was clicked.
+      // Drain pre-start GraphQL bookmark/history pages captured before Start was clicked.
       if (preStartTweets.size > 0 || preStartPages > 0) {
         run.pages += preStartPages;
         run.requests += preStartPages;
@@ -811,6 +847,7 @@ const XC = (() => {
             text: item.text,
             lang: item.lang,
             source: "api",
+            unhydrated: Boolean(item.unhydrated),
           });
           if (res.added || res.updated || res.ignored) run.dirty = true;
         }

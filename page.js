@@ -22,8 +22,16 @@
   // vary as X rolls GraphQL operation IDs.
   const isBookmarkTimelineText = (text) => typeof text === "string" && /instructions/i.test(text) && (
     /bookmark_(?:timeline|collection)|history_timeline|timeline_response/i.test(text) ||
-    (onHistoryRoute() && /"tweet_results"|"TimelineAddEntries"|"cursor-/i.test(text))
+    (onHistoryRoute() && /"tweet_results"|"tweetResult"|"TimelineAddEntries"|"cursor-/i.test(text))
   );
+
+  // On /i/history X may also hydrate timeline stubs via batch tweet queries
+  // (e.g. TweetResultsByRestIds) that carry tweet payloads without URT instructions.
+  const isHistoryHydrationText = (text) =>
+    onHistoryRoute() &&
+    typeof text === "string" &&
+    /"full_text"|"note_tweet"/i.test(text) &&
+    /"tweet_results"|"tweetResult"|"globalObjects"/i.test(text);
 
   // Following-list responses share the profile-timeline envelope. Forwarded
   // alongside bookmarks; each consumer filters by its own parser.
@@ -31,7 +39,7 @@
     /"user":\{"result":/.test(text) && /"instructions":/.test(text);
 
   const isForwardableTimelineText = (text) =>
-    isBookmarkTimelineText(text) || isFollowingTimelineText(text);
+    isBookmarkTimelineText(text) || isHistoryHydrationText(text) || isFollowingTimelineText(text);
 
   const forward = (payload) => {
     try {

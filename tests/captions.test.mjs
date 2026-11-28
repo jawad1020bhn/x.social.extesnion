@@ -34,37 +34,39 @@ test("normalizeCaption strips RT prefixes, all URLs, HTML entities, and zero-wid
   assert.equal(captions.normalizeCaption("https://t.co/OnlyMedia99"), "");
 });
 
-test("caption quality filter enforces length, word count, non-tag word, and ignores @mentions/emojis/numbers", () => {
-  // Valid prose (3+ words, >= 8 chars)
+test("caption quality filter keeps real 1-2 word Reel captions while rejecting media/mention/hashtag/emoji noise", () => {
+  // Valid prose and short 1-2 word Reel/History captions
   assert.equal(captions.isCaptionValid("Building reliable tools today"), true);
+  assert.equal(captions.isCaptionValid("سبحان الله"), true);
+  assert.equal(captions.isCaptionValid("الحمد لله"), true);
+  assert.equal(captions.isCaptionValid("Incredible"), true);
 
-  // Valid: 1 non-tag word + 2 hashtags = 3 total words when COUNT_TAGS_AS_WORDS is true
+  // Valid: 1 non-tag word + hashtags
   assert.equal(captions.isCaptionValid("Goldenhour #sunset #photography"), true);
-  assert.equal(
-    captions.isCaptionValid("Goldenhour #sunset #photography", { ...captions.CONFIG, COUNT_TAGS_AS_WORDS: false }),
-    false,
-  );
 
   // Rejected: pure hashtags (0 non-tag words < MIN_NON_TAG_WORDS)
   assert.equal(captions.isCaptionValid("#art #design #illustration #sketch"), false);
 
-  // Rejected: too short (< 8 chars even with 3 words)
-  assert.equal(captions.isCaptionValid("go do it"), true); // 8 chars, 3 words
-  assert.equal(captions.isCaptionValid("a b cd"), false);   // 6 chars < 8
+  // Rejected: 1-char noise or empty after URL strip
+  assert.equal(captions.isCaptionValid("a"), false);
+  assert.equal(captions.isCaptionValid("https://x.com/i/status/1234567890"), false);
 
-  // Rejected: @mentions do not count as words
-  assert.equal(captions.isCaptionValid("@alice @bob @charlie awesome"), false);
+  // Rejected: @mentions only do not count as words
+  assert.equal(captions.isCaptionValid("@alice @bob @charlie"), false);
 
   // Rejected: numbers, punctuation, and emojis without letters do not count as words
   assert.equal(captions.isCaptionValid("2026 100% 🔥🔥🔥 😂😂😂"), false);
-
-  // Rejected: URL-inflated short text ("Look https://..." -> "Look")
-  assert.equal(captions.isCaptionValid("Look https://x.com/i/status/1234567890"), false);
 });
 
-test("Arabic detection handles lang=ar, noise stripping, ratio threshold, and non-Latin scripts", () => {
-  // Pure Arabic prose
+test("Arabic detection handles lang=ar, lang=qme/und video posts, noise stripping, ratio threshold, and Persian/Urdu exclusion", () => {
+  // Pure Arabic prose and short 2-word Arabic video caption with X's lang="qme"
   assert.equal(captions.resolveArabic("سبحان الله وبحمده سبحان الله العظيم", ""), true);
+  assert.equal(captions.resolveArabic("سبحان الله 🔥", "qme"), true);
+  assert.equal(captions.resolveArabic("رائع", "und"), true);
+
+  // Explicit Persian/Urdu language tags are not misclassified as Arabic
+  assert.equal(captions.resolveArabic("این یک متن فارسی است", "fa"), false);
+  assert.equal(captions.resolveArabic("یہ اردو متن ہے", "ur"), false);
 
   // Arabic caption with many English hashtags still passes because hashtags are stripped as noise
   assert.equal(
@@ -81,7 +83,7 @@ test("Arabic detection handles lang=ar, noise stripping, ratio threshold, and no
     false,
   );
 
-  // lang="ar" trusts X's detector when >= 3 Arabic chars exist, but rejects pure English tagged ar
+  // lang="ar" trusts X's detector when Arabic chars exist, but rejects pure English tagged ar
   assert.equal(captions.resolveArabic("يا هلا بالجميع today", "ar-SA"), true);
   assert.equal(captions.resolveArabic("Hello world from here", "ar"), false);
 
@@ -211,32 +213,35 @@ test("extractDomArticle reads outer tweet caption and ignores nested quote-tweet
   assert.deepEqual(parsed, { id: "7001", text: "", lang: "" });
 });
 
-test("collector upgrades truncated DOM captions with API data and prevents DOM from reviving API rejects", () => {
+test("collector handles unhydrated stubs, rescues early-empty scans via DOM or API, and upgrades truncated DOM captions", () => {
   const collector = captions.createCollector();
 
-  // 1. API rejects a short post -> DOM cannot revive it
-  assert.equal(collector.add({ id: "10", text: "short", source: "api" }).ignored, true);
-  assert.equal(collector.ignored, 1);
-  assert.equal(
-    collector.add({ id: "10", text: "Longer DOM text that should still be blocked", source: "dom" }).reason,
-    "already-ignored",
-  );
-  assert.equal(collector.size, 0);
+  // 1. Unhydrated timeline stub does NOT prematurely inflate Ignored
+  const stub = collector.add({ id: "10", text: "", source: "api", unhydrated: true });
+  assert.equal(stub.pendingHydration, true);
+  assert.equal(collector.ignored, 0);
 
-  // 2. DOM sees truncated invalid text, then API arrives with full valid Arabic text -> rescued!
-  collector.add({ id: "20", text: "قصير", source: "dom" });
-  assert.equal(collector.ignored, 2);
+  // DOM (or TweetResultsByRestIds hydration) then supplies the real caption -> Valid!
+  const domHydrated = collector.add({ id: "10", text: "سبحان الله", lang: "qme", source: "dom" });
+  assert.equal(domHydrated.added, true);
+  assert.equal(collector.size, 1);
+  assert.equal(collector.arabic, 1);
+  assert.equal(collector.ignored, 0);
+
+  // 2. Early empty DOM scan before React mounts [data-testid="tweetText"] gets rescued once text mounts
+  collector.add({ id: "20", text: "", source: "dom" });
+  assert.equal(collector.ignored, 1);
   const rescued = collector.add({
     id: "20",
-    text: "هذا النص الكامل وصل من واجهة البرمجة بدون أي اقتطاع",
+    text: "هذا النص الكامل وصل بعد تحميل البطاقة",
     lang: "ar",
-    source: "api",
+    source: "dom",
   });
   assert.equal(rescued.added, true);
   assert.equal(rescued.rescued, true);
-  assert.equal(collector.ignored, 1);
-  assert.equal(collector.size, 1);
-  assert.equal(collector.arabic, 1);
+  assert.equal(collector.ignored, 0);
+  assert.equal(collector.size, 2);
+  assert.equal(collector.arabic, 2);
 
   // 3. DOM adds valid English caption, then API upgrades it with fuller note_tweet text
   collector.add({ id: "30", text: "Truncated DOM caption here", lang: "en", source: "dom" });

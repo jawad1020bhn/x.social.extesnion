@@ -64,7 +64,7 @@ test("ignores unrelated GraphQL timelines instead of collecting arbitrary tweets
   assert.deepEqual(page.tweets, []);
 });
 
-test("recognizes X /i/history timeline envelopes alongside bookmark envelopes", () => {
+test("recognizes X /i/history timeline envelopes, camelCase tweetResult, and typeless Tweet nodes", () => {
   const json = {
     data: {
       viewer: {
@@ -75,6 +75,19 @@ test("recognizes X /i/history timeline envelopes alongside bookmark envelopes", 
                 type: "TimelineAddEntries",
                 entries: [
                   { entryId: "tweet-505", content: { itemContent: { tweet_results: { result: tweet(505) } } } },
+                  {
+                    entryId: "tweet-506",
+                    content: {
+                      itemContent: {
+                        tweetResult: {
+                          result: {
+                            rest_id: "506",
+                            legacy: { full_text: "Typeless history tweet under camelCase tweetResult" },
+                          },
+                        },
+                      },
+                    },
+                  },
                 ],
               },
             ],
@@ -85,5 +98,6 @@ test("recognizes X /i/history timeline envelopes alongside bookmark envelopes", 
   };
   const page = timeline.extractPage(json);
   assert.equal(page.recognized, true);
-  assert.deepEqual(page.tweets.map((item) => item.rest_id), ["505"]);
+  assert.deepEqual(page.tweets.map((item) => item.rest_id), ["505", "506"]);
+  assert.equal(page.tweets[1].legacy.full_text, "Typeless history tweet under camelCase tweetResult");
 });
