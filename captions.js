@@ -5,13 +5,12 @@
  * Extracted and hardened from X Bookmarks Pro:
  *   - Strips RT prefixes, all http(s)/pic.twitter/pic.x URLs, and zero-width
  *     characters; decodes GraphQL HTML entities; collapses whitespace.
- *   - Quality filter requires >= 8 chars, >= 3 words (hashtags counted when
- *     configured, @mentions ignored, tokens must contain a letter), and >= 1
- *     non-hashtag word.
- *   - Arabic detection trusts X's `lang="ar"` tag when >= 3 Arabic characters
- *     are present, otherwise requires >= 3 Arabic chars, >= 2 Arabic words,
- *     and >= 25% Arabic-to-letter ratio after stripping noise (@mentions,
- *     #hashtags, URLs).
+ *   - Quality filter keeps real captions (including 1–2 word Reel/History
+ *     captions) while rejecting media-only, URL-only, @mention-only,
+ *     emoji/number-only, and hashtag-only posts.
+ *   - Arabic detection handles X's `lang="ar"` as well as `lang="qme"`/`"und"`
+ *     on video posts (>= 2 Arabic chars and >= 25% Arabic-to-letter ratio),
+ *     while excluding Persian/Urdu (`fa`, `ur`, `ps`, `ckb`, `sd`, `ug`).
  */
 (function (root, factory) {
   const api = factory();
@@ -28,27 +27,33 @@
   const MAX_CHUNKS = 100000;
 
   const CONFIG = Object.freeze({
-    // Pacing & Safety
-    MIN_PAGE_GAP_MS: 650,
-    MAX_BATCH_WAIT_MS: 9000,
-    MAX_EMPTY_PAGES: 8,
-    EMPTY_BACKOFF_MS: 250,
+    // Adaptive fast-lane scrolling (matches content.js X Capture sweep speed)
+    FAST_STEP_DELAY_MS: 42,
+    NEAR_BOTTOM_STEP_DELAY_MS: 95,
+    FAST_STEP_VIEWPORTS: 1.2,
+    NEAR_BOTTOM_STEP_VIEWPORTS: 0.58,
+    RESPONSE_WAIT_MS: 1450,
+    MAX_SCROLL_STEPS_PER_PASS: 800,
+    MAX_PASS_DURATION_MS: 20000,
+    MAX_SCROLL_BATCHES: 5000,
+    MAX_EMPTY_PAGES: 4,
     RATE_LIMIT_PAUSE_MS: 60000,
     DOWNLOAD_THROTTLE_MS: 900,
 
     // Fault tolerance
     MAX_SOFT_ERRORS: 40,
-    SCROLL_STEP_PX: 900,
 
-    // Caption Quality Filter
-    MIN_TEXT_LENGTH: 8,
-    MIN_WORDS: 3,
+    // Caption Quality Filter: keeps real captions (including 1-2 word Reel/History
+    // captions) while filtering empty, media-only, URL-only, @mention-only,
+    // emoji/number-only, and hashtag-only posts.
+    MIN_TEXT_LENGTH: 2,
+    MIN_WORDS: 1,
     MIN_NON_TAG_WORDS: 1,
     COUNT_TAGS_AS_WORDS: true,
 
-    // Arabic Detection
-    MIN_ARABIC_CHARS: 3,
-    MIN_ARABIC_WORDS: 2,
+    // Arabic Detection (handles X's lang="qme"/"qam"/"und" on video posts)
+    MIN_ARABIC_CHARS: 2,
+    MIN_ARABIC_WORDS: 1,
     MIN_ARABIC_RATIO: 0.25,
 
     // Export
@@ -58,6 +63,7 @@
 
   const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g;
   const ARABIC_WORD_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]{2,}/g;
+  const NON_ARABIC_RTL_LANGS = new Set(["fa", "ur", "ps", "ckb", "sd", "ug"]);
   const ALL_LETTER_REGEX = /[\p{L}\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/gu;
   const NOISE_REGEX = /https?:\/\/\S+|\bpic\.(?:twitter|x)\.com\/\S+|@\w+|#\S+/gi;
   const RT_PREFIX_REGEX = /^RT\s+@\w+[:\u2026]?\s*/i;
@@ -165,8 +171,10 @@
     const chars = cleaned.match(ARABIC_CHAR_REGEX) || [];
     if (chars.length < cfg.MIN_ARABIC_CHARS) return false;
 
-    const words = cleaned.match(ARABIC_WORD_REGEX) || [];
-    if (words.length < cfg.MIN_ARABIC_WORDS) return false;
+    if (cfg.MIN_ARABIC_WORDS > 1) {
+      const words = cleaned.match(ARABIC_WORD_REGEX) || [];
+      if (words.length < cfg.MIN_ARABIC_WORDS) return false;
+    }
 
     const letters = cleaned.match(ALL_LETTER_REGEX) || [];
     if (!letters.length) return false;
@@ -176,6 +184,7 @@
 
   function resolveArabic(text, lang = "", cfg = CONFIG) {
     const primary = String(lang || "").trim().toLowerCase().split(/[-_]/)[0];
+    if (NON_ARABIC_RTL_LANGS.has(primary)) return false;
     return primary === "ar" ? hasArabicChars(text, cfg) : isArabicText(text, cfg);
   }
 
@@ -193,10 +202,13 @@
 
   function unwrapTweet(node) {
     if (!node || typeof node !== "object") return null;
-    if (node.__typename === "TweetWithVisibilityResults" && node.tweet) {
+    if (node.__typename === "TweetTombstone" || node.__typename === "TweetUnavailable") return null;
+    if (node.tweet && typeof node.tweet === "object") {
       return unwrapTweet(node.tweet);
     }
-    if (node.__typename === "TweetTombstone") return null;
+    if (node.result && typeof node.result === "object") {
+      return unwrapTweet(node.result);
+    }
     return node;
   }
 
@@ -204,17 +216,44 @@
     return (
       tweet?.note_tweet?.note_tweet_results?.result?.text ||
       tweet?.note_tweet?.note_text ||
+      tweet?.note_tweet?.text ||
       ""
     );
   }
 
+  function readRichOrArticleText(tweet) {
+    const rich = tweet?.rich_text?.text || tweet?.richtext?.text || "";
+    if (rich) return rich;
+    const article = tweet?.article?.article_results?.result || tweet?.article?.result || null;
+    if (article && typeof article === "object") {
+      return [article.title, article.preview_text].filter(Boolean).join(" — ");
+    }
+    return "";
+  }
+
+  function findNestedTweetText(node, depth = 0) {
+    if (!node || typeof node !== "object" || Array.isArray(node) || depth > 4) return "";
+    if (typeof node.full_text === "string" && node.full_text) return node.full_text;
+    const skip = new Set(["quoted_status_result", "quoted_tweet", "user_results", "entities", "extended_entities"]);
+    for (const [key, value] of Object.entries(node)) {
+      if (skip.has(key) || !value || typeof value !== "object") continue;
+      const found = findNestedTweetText(value, depth + 1);
+      if (found) return found;
+    }
+    return "";
+  }
+
   /**
-   * Extract `{ id, text, lang }` from a GraphQL Tweet node.
+   * Extract `{ id, text, lang, unhydrated }` from a GraphQL Tweet node.
    * Prefers `note_tweet` over `legacy.full_text` so long (>280 char) posts are
    * never truncated, and unwraps `retweeted_status_result` to read the full
    * original post text rather than X's 140-char RT preview.
    */
   function extractTweetFields(rawResult) {
+    if (rawResult?.__unavailable) {
+      const deadId = String(rawResult.rest_id || "").trim();
+      return /^\d+$/.test(deadId) ? { id: deadId, text: "", lang: "", unavailable: true } : null;
+    }
     const tweet = unwrapTweet(rawResult);
     if (!tweet) return null;
 
@@ -225,8 +264,9 @@
 
     let sourceTweet = tweet;
     let sourceLegacy = legacy;
-    if (legacy.retweeted_status_result?.result) {
-      const orig = unwrapTweet(legacy.retweeted_status_result.result);
+    const rtContainer = legacy.retweeted_status_result || tweet.retweeted_status_result;
+    if (rtContainer) {
+      const orig = unwrapTweet(rtContainer.result || rtContainer);
       if (orig) {
         sourceTweet = orig;
         sourceLegacy = orig.legacy || {};
@@ -238,6 +278,8 @@
     const text =
       readNoteText(sourceTweet) ||
       readNoteText(tweet) ||
+      readRichOrArticleText(sourceTweet) ||
+      readRichOrArticleText(tweet) ||
       sourceLegacy.full_text ||
       sourceTweet.full_text ||
       sourceLegacy.text ||
@@ -246,10 +288,14 @@
       tweet.full_text ||
       legacy.text ||
       tweet.text ||
+      sourceTweet.content?.text ||
+      tweet.content?.text ||
+      findNestedTweetText(sourceTweet) ||
       "";
 
     const lang = sourceLegacy.lang || sourceTweet.lang || legacy.lang || tweet.lang || "";
-    return { id, text: String(text || ""), lang: String(lang || "") };
+    const unhydrated = Boolean(tweet.__unhydrated && !text);
+    return { id, text: String(text || ""), lang: String(lang || ""), unhydrated };
   }
 
   function findGenericInstructions(node, depth = 0) {
@@ -265,10 +311,60 @@
   }
 
   /**
+   * Extract hydrated tweet batches (e.g. `TweetResultsByRestIds` on `/i/history`)
+   * that carry top-level `tweetResult` / `tweet_results` without URT `instructions`.
+   */
+  function extractHydrationBatch(json) {
+    const out = [];
+    const seen = new Set();
+    const pushTweet = (candidate) => {
+      const fields = extractTweetFields(candidate);
+      if (fields && !fields.unhydrated && !seen.has(fields.id)) {
+        seen.add(fields.id);
+        out.push(fields);
+      }
+    };
+
+    const walk = (node, depth = 0) => {
+      if (!node || typeof node !== "object" || depth > 4) return;
+      if (Array.isArray(node)) {
+        for (const el of node) walk(el, depth + 1);
+        return;
+      }
+      if (node.rest_id && (node.legacy || node.note_tweet || typeof node.full_text === "string")) {
+        pushTweet(node);
+        return;
+      }
+      if ((node.tweet_results || node.tweetResult) && typeof (node.tweet_results || node.tweetResult) === "object") {
+        const holder = node.tweet_results || node.tweetResult;
+        if (Array.isArray(holder)) {
+          for (const item of holder) pushTweet(item?.result || item);
+        } else {
+          pushTweet(holder.result || holder);
+        }
+        return;
+      }
+      const skip = new Set(["home", "explore", "quoted_status_result", "quoted_tweet", "user_results"]);
+      for (const [key, val] of Object.entries(node)) {
+        if (skip.has(key) || !val || typeof val !== "object") continue;
+        walk(val, depth + 1);
+      }
+    };
+
+    if (json?.data && typeof json.data === "object") walk(json.data, 0);
+    if (json?.globalObjects?.tweets && typeof json.globalObjects.tweets === "object") {
+      for (const [id, raw] of Object.entries(json.globalObjects.tweets)) {
+        if (raw && typeof raw === "object") pushTweet({ rest_id: id, ...raw, legacy: raw });
+      }
+    }
+    return out;
+  }
+
+  /**
    * Read timeline tweets from recognized Bookmarks / History timeline envelopes
-   * via `XBookmarkTimeline.extractPage`, with an optional generic URT fallback
-   * when already confirmed on `/i/history`. Never walks into quoted tweets or
-   * unrelated Home/Explore GraphQL responses.
+   * via `XBookmarkTimeline.extractPage`, with an optional generic URT + tweet
+   * hydration fallback when already confirmed on `/i/history`. Never walks into
+   * quoted tweets or unrelated Home/Explore GraphQL responses.
    */
   function extractTimelineTweets(json, timelineApi, { allowGeneric = false } = {}) {
     const reader = timelineApi || (typeof globalThis !== "undefined" ? globalThis.XBookmarkTimeline : null);
@@ -281,6 +377,19 @@
       const instructions = findGenericInstructions(json.data);
       if (instructions) {
         page = reader.extractPage({ data: { history_timeline: { timeline: { instructions } } } });
+      } else {
+        const hydrated = extractHydrationBatch(json);
+        if (hydrated.length) {
+          return {
+            recognized: true,
+            hydrationOnly: true,
+            rateLimited,
+            items: hydrated,
+            hasBottomCursor: false,
+            bottomCursor: "",
+            entryCount: hydrated.length,
+          };
+        }
       }
     }
     if (!page.recognized) {
@@ -293,6 +402,7 @@
     }
     return {
       recognized: true,
+      hydrationOnly: false,
       rateLimited,
       items,
       hasBottomCursor: page.hasBottomCursor,
@@ -302,13 +412,14 @@
   }
 
   function isInsideQuoteCard(node, article) {
+    const mainUser = article?.querySelector?.('[data-testid="User-Name"]') || null;
     let cur = node?.parentElement || null;
     while (cur && cur !== article) {
       const testId = cur.getAttribute?.("data-testid") || "";
       if (testId === "quoteTweet" || testId === "quote-tweet" || testId === "card.wrapper") {
         return true;
       }
-      if (cur.getAttribute?.("role") === "link") {
+      if (cur.getAttribute?.("role") === "link" && (!mainUser || !cur.contains?.(mainUser))) {
         return true;
       }
       cur = cur.parentElement;
@@ -319,7 +430,7 @@
   /**
    * Safely extract `{ id, text, lang }` from a rendered `<article data-testid="tweet">`.
    * Excludes quote-tweet cards and nested articles so a quoted post's text is
-   * never mistaken for the bookmarked post's own caption.
+   * never mistaken for the post's own caption.
    */
   function extractDomArticle(article) {
     if (!article || article.nodeType !== 1) return null;
@@ -353,7 +464,7 @@
       }
     }
 
-    const text = textEl ? String(textEl.innerText ?? textEl.textContent ?? "") : "";
+    const text = textEl ? String(textEl.innerText || textEl.textContent || "") : "";
     const lang = textEl?.getAttribute?.("lang") || "";
     return { id, text, lang };
   }
@@ -394,7 +505,7 @@
       if (arabic) arabicCount++;
     }
 
-    function add({ id, text = "", lang = "", source = "api" }) {
+    function add({ id, text = "", lang = "", source = "api", unhydrated = false }) {
       const cleanId = String(id || "").trim();
       if (!/^\d+$/.test(cleanId)) return { added: false, updated: false, reason: "invalid-id" };
 
@@ -421,9 +532,11 @@
         return { added: false, updated: false, reason: "duplicate", item: existing };
       }
 
-      // DOM cannot revive an API-rejected post.
-      if (rejected.has(cleanId) && src !== "api") {
-        return { added: false, updated: false, reason: "already-ignored" };
+      // Unhydrated timeline stubs carry only an ID until X hydrates the tweet
+      // via TweetResultsByRestIds or mounts it in the DOM. Do not mark them
+      // ignored prematurely.
+      if (unhydrated && !normalized) {
+        return { added: false, updated: false, pendingHydration: true, reason: "unhydrated" };
       }
 
       if (!isCaptionValid(normalized, config)) {

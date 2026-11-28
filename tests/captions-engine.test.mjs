@@ -104,7 +104,12 @@ function createHarness({
   const window = {
     innerHeight: 800,
     get scrollY() { return scrollY; },
-    scrollTo(_x, y) { scrollY = y; },
+    scrollTo(_x, y) {
+      const next = Math.min(scrollingElement.scrollHeight - scrollingElement.clientHeight, Math.max(0, y));
+      const moved = next !== scrollY;
+      scrollY = next;
+      if (moved && onScroll) onScroll();
+    },
     scrollBy(_x, dy) {
       scrollY = Math.min(scrollingElement.scrollHeight - scrollingElement.clientHeight, scrollY + dy);
       if (onScroll) onScroll();
@@ -149,9 +154,9 @@ function createHarness({
     ...captions,
     CONFIG: {
       ...captions.CONFIG,
-      MIN_PAGE_GAP_MS: 1,
-      EMPTY_BACKOFF_MS: 1,
-      MAX_BATCH_WAIT_MS: 8,
+      FAST_STEP_DELAY_MS: 1,
+      NEAR_BOTTOM_STEP_DELAY_MS: 1,
+      RESPONSE_WAIT_MS: 6,
       MAX_EMPTY_PAGES: 3,
       RATE_LIMIT_PAUSE_MS: 20,
     },
@@ -243,7 +248,7 @@ test("ingests pre-start bookmark pages, harvests live pages + DOM fallback, stri
     status: 200,
     json: timelinePayload([
       tweetEntry("101", "First preloaded bookmark caption https://t.co/pre1", "en"),
-      tweetEntry("102", "tiny", "en"),
+      tweetEntry("102", "@mention_only", "en"),
     ], "cursor-1"),
   });
 
@@ -377,4 +382,89 @@ test("reset removes only captions records and leaves X Capture, Unfollow, and Un
   assert.deepEqual(h.values.xBookmarks, [{ tweet_id: "keep-bm" }]);
   assert.deepEqual(h.values.xUnfollowBackup, { entries: ["keep-uf"] });
   assert.deepEqual(h.values.xUnsaveBackup, { ids: ["keep-us"] });
+});
+
+test("hydrates /i/history stub entries via TweetResultsByRestIds and role=link DOM cards without poisoning Ignored", async () => {
+  const mainUser = {};
+  const roleLinkWrapper = {
+    parentElement: null,
+    getAttribute: (k) => (k === "role" ? "link" : ""),
+    contains: (node) => node === mainUser,
+  };
+  const domArticle = {
+    nodeType: 1,
+    dataset: {},
+    closest: () => null,
+    parentElement: { closest: () => null },
+    querySelector: (sel) => (sel === '[data-testid="User-Name"]' ? mainUser : null),
+    querySelectorAll(sel) {
+      if (sel === 'a[href*="/status/"]') {
+        return [{
+          parentElement: roleLinkWrapper,
+          getAttribute: (k) => (k === "href" ? "/u/status/8002" : ""),
+          querySelector: () => ({}),
+        }];
+      }
+      if (sel === '[data-testid="tweetText"]') {
+        return [{
+          parentElement: roleLinkWrapper,
+          innerText: "",
+          textContent: "سبحان الله https://t.co/vid",
+          getAttribute: (k) => (k === "lang" ? "qme" : ""),
+        }];
+      }
+      return [];
+    },
+  };
+  roleLinkWrapper.parentElement = domArticle;
+
+  const h = createHarness({ articles: [domArticle] });
+
+  // 1. /i/history timeline arrives with unhydrated ID-only stubs
+  h.emitBookmarkResponse({
+    ok: true,
+    status: 200,
+    json: {
+      data: {
+        history_timeline: {
+          timeline: {
+            instructions: [
+              {
+                type: "TimelineAddEntries",
+                entries: [
+                  { entryId: "tweet-8001", content: { itemContent: { tweet_results: {} } } },
+                  { entryId: "tweet-8002", content: { itemContent: { tweet_results: {} } } },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  // 2. X hydrates 8001 via TweetResultsByRestIds (no instructions key), while 8002 is rescued from DOM
+  h.emitBookmarkResponse({
+    ok: true,
+    status: 200,
+    json: {
+      data: {
+        tweetResult: [
+          {
+            result: {
+              rest_id: "8001",
+              legacy: { full_text: "Hydrated history caption", lang: "en" },
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  await h.engine.start();
+  await until(() => h.values[captions.STATE_KEY]?.status === "completed", "stub hydration completed");
+  assert.equal(h.values[captions.STATE_KEY].stats.pages, 1, "hydration batch does not inflate page count");
+  assert.equal(h.values[captions.STATE_KEY].stats.valid, 2);
+  assert.equal(h.values[captions.STATE_KEY].stats.arabic, 1);
+  assert.equal(h.values[captions.STATE_KEY].stats.ignored, 0);
 });
